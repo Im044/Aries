@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+src/aries/static/
+
+# Secrets & local state (NEVER commit)
+.env
+.env.local
+*.env
+!.env.example
+cloud-keys.env
+*.db
+*.sqlite*
+*.log
+*.pid
+
+# OS
+.DS_Store
+Thumbs.db

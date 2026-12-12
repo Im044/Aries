@@ -1,0 +1,22 @@
+Aries™ — Local-First Voice & Autonomous Desktop AI Assistant
+Copyright (c) 2026 Muhammed Muffasil (@Im044). All rights reserved.
+
+TRADEMARK & BRAND NOTICE
+------------------------
+"Aries", "Aries AI", and the Aries Orb / HUD brand assets and wordmarks are
+trademarks of Muhammed Muffasil (@Im044). Under Section 6 of the Apache License,
+Version 2.0, the copyright license granted for this source code does NOT grant
+permission to use the Aries trademarks, trade names, or logos except as
+required for reasonable and customary attribution.
+
+ARCHITECTURAL & UPSTREAM ATTRIBUTION
+------------------------------------
+Aries is a clean-room implementation inspired by the local-first voice-to-gateway
+routing architecture popularized by:
+  - OpenJarvis (Stanford Hazy Research & Scaling Intelligence Lab) — Apache 2.0
+    https://github.com/open-jarvis/OpenJarvis
+  - OpenUltron (codeWithNitish01) — Apache 2.0
+    https://github.com/codeWithNitish01/OpenUltron
+
+All source code in this repository was written from scratch for Aries without
+copying upstream source files, and is distributed under the Apache License 2.0.
