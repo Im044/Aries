@@ -1,4 +1,4 @@
-"""Local tools, instant Windows commands, local screen vision, and ntfy alerts."""
+"""Local tools, laptop diagnostics, instant Windows commands, local screen vision, and ntfy alerts."""
 
 from __future__ import annotations
 
@@ -7,14 +7,21 @@ import ctypes
 import io
 import json
 import os
+import platform
 import re
+import shutil
+import socket
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from aries.config import AriesConfig, hardware_telemetry
+from aries.config import AriesConfig, get_aries_home, hardware_telemetry
 from aries.router import analyze_screen_local
 
 TOOLS: list[dict[str, Any]] = [
@@ -34,7 +41,7 @@ TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search the web for current facts, news, or documentation.",
+            "description": "Search the web for current facts, news, prices, or documentation.",
             "parameters": {
                 "type": "object",
                 "properties": {"query": {"type": "string"}},
@@ -47,6 +54,18 @@ TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "system_stats",
             "description": "Get live CPU, RAM, and NVIDIA GPU telemetry for this laptop.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scan_laptop",
+            "description": (
+                "Scan this laptop for OS/hardware specs, CPU/RAM/GPU/disk usage, battery status, "
+                "top memory processes, startup apps, temp file bloat, recent Windows system errors, "
+                "and Aries service health."
+            ),
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -88,6 +107,14 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "lock_pc",
+            "description": "Lock the Windows workstation (requires confirmation).",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
 ]
 
 _APP_ALIASES: dict[str, list[str]] = {
@@ -111,6 +138,8 @@ _MEDIA_VK = {
     "previous": 0xB1,
     "play_pause": 0xB3,
 }
+
+_SEARCH_ENGINES = ("yandex", "yahoo", "google", "bing", "auto")
 
 
 def media_key(action: str) -> str:
@@ -172,20 +201,301 @@ def get_weather(location: str) -> dict[str, Any]:
     }
 
 
-def web_search(query: str, max_results: int = 5) -> list[dict[str, str]]:
-    """Run a web search via DuckDuckGo (`ddgs`)."""
-    from ddgs import DDGS
+def normalize_search_query(raw: str | dict[str, Any] | None) -> str:
+    """Normalize query text from a string or tool arguments mapping."""
+    if isinstance(raw, dict):
+        val = raw.get("query") or raw.get("question") or raw.get("q") or raw.get("search") or ""
+        return str(val).strip()[:200]
+    return str(raw or "").strip()[:200]
 
-    with DDGS() as ddgs:
-        hits = list(ddgs.text(query, max_results=max_results))
+
+def _format_search_hits(hits: Any) -> list[dict[str, str]]:
     return [
         {
             "title": str(h.get("title", "")),
             "href": str(h.get("href", "")),
             "body": str(h.get("body", ""))[:300],
         }
-        for h in hits
+        for h in (hits or [])
+        if isinstance(h, dict)
     ]
+
+
+def web_search(query: str | dict[str, Any], max_results: int = 5) -> list[dict[str, str]]:
+    """Run a web search via DuckDuckGo (`ddgs`) across free search backends."""
+    from ddgs import DDGS
+
+    clean_query = normalize_search_query(query)
+    if not clean_query:
+        return []
+
+    def _run_backend(be: str) -> list[dict[str, Any]]:
+        with DDGS() as ddgs:
+            try:
+                return list(ddgs.text(clean_query, max_results=max_results, backend=be))
+            except TypeError:
+                return list(ddgs.text(clean_query, max_results=max_results))
+
+    pool = ThreadPoolExecutor(max_workers=len(_SEARCH_ENGINES))
+    jobs = [pool.submit(_run_backend, be) for be in _SEARCH_ENGINES]
+    try:
+        for job in as_completed(jobs, timeout=12):
+            try:
+                hits = job.result()
+            except Exception:
+                continue
+            if hits:
+                return _format_search_hits(hits)
+    except FuturesTimeout:
+        pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return []
+
+
+def _dir_size(path: Path, older_than: float) -> tuple[int, int]:
+    size = count = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                st = os.stat(os.path.join(root, f))
+                if st.st_mtime < older_than:
+                    size += st.st_size
+                    count += 1
+            except OSError:
+                pass
+    return size, count
+
+
+def _temp_dirs() -> list[Path]:
+    dirs = [Path(os.environ.get("TEMP", "")), Path(r"C:\Windows\Temp")]
+    return [d for d in dict.fromkeys(dirs) if str(d) and d.exists()]
+
+
+_RUN_KEYS = [
+    ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run"),
+    ("HKLM", r"Software\Microsoft\Windows\CurrentVersion\Run"),
+]
+_APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+
+
+def _startup_entries() -> list[dict[str, Any]]:
+    if os.name != "nt":
+        return []
+    import winreg
+
+    out: list[dict[str, Any]] = []
+    for hive_name, key in _RUN_KEYS:
+        hive = (
+            winreg.HKEY_CURRENT_USER
+            if hive_name == "HKCU"
+            else winreg.HKEY_LOCAL_MACHINE
+        )
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                i = 0
+                while True:
+                    try:
+                        name, _cmd, _ = winreg.EnumValue(k, i)
+                    except OSError:
+                        break
+                    i += 1
+                    enabled = True
+                    try:
+                        with winreg.OpenKey(hive, _APPROVED) as a:
+                            enabled = winreg.QueryValueEx(a, name)[0][0] != 3
+                    except OSError:
+                        pass
+                    out.append({"name": name, "enabled": enabled, "scope": hive_name})
+        except OSError:
+            pass
+    return out
+
+
+def _port_up(port: int) -> bool:
+    for host in ("127.0.0.1", "localhost"):
+        try:
+            socket.create_connection((host, port), 0.3).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def _recent_windows_errors(limit: int = 5) -> list[dict[str, str]]:
+    if os.name != "nt":
+        return []
+    try:
+        proc = subprocess.run(
+            [
+                "wevtutil",
+                "qe",
+                "System",
+                "/q:*[System[Level=2]]",
+                f"/c:{limit}",
+                "/rd:true",
+                "/f:text",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+
+    events: list[dict[str, str]] = []
+    cur: dict[str, str] = {}
+    in_desc = False
+    desc_lines: list[str] = []
+
+    def _flush() -> None:
+        if cur:
+            if desc_lines:
+                cur["message"] = " ".join(desc_lines).strip()[:200]
+            events.append(cur.copy())
+
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if line.startswith("Event["):
+            _flush()
+            cur = {}
+            in_desc = False
+            desc_lines = []
+            continue
+        if in_desc:
+            if line:
+                desc_lines.append(line)
+            continue
+        if line.startswith("Source:"):
+            cur["source"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Date:"):
+            cur["date"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Event ID:"):
+            cur["event_id"] = line.split(":", 1)[1].strip()
+        elif line.startswith("Description:"):
+            in_desc = True
+            tail = line.split(":", 1)[1].strip()
+            if tail:
+                desc_lines.append(tail)
+    _flush()
+    return events[:limit]
+
+
+def _cloud_key_status() -> dict[str, bool]:
+    env_vals = dict(os.environ)
+    try:
+        env_file = get_aries_home() / "cloud-keys.env"
+        if env_file.exists():
+            for raw in env_file.read_text(encoding="utf-8-sig").splitlines():
+                line = raw.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    val = v.strip().strip("\"'")
+                    if val and not env_vals.get(k.strip()):
+                        env_vals[k.strip()] = val
+    except OSError:
+        pass
+    return {
+        "groq": bool(env_vals.get("GROQ_API_KEY", "").strip()),
+        "gemini": bool(
+            env_vals.get("GEMINI_API_KEY", "").strip()
+            or env_vals.get("GOOGLE_API_KEY", "").strip()
+        ),
+        "cerebras": bool(env_vals.get("CEREBRAS_API_KEY", "").strip()),
+        "openrouter": bool(env_vals.get("OPENROUTER_API_KEY", "").strip()),
+        "nvidia": bool(env_vals.get("NVIDIA_API_KEY", "").strip()),
+        "mistral": bool(env_vals.get("MISTRAL_API_KEY", "").strip()),
+        "custom": bool(env_vals.get("ARIES_CUSTOM_API_KEY", "").strip()),
+    }
+
+
+def scan_laptop() -> dict[str, Any]:
+    """Run comprehensive local laptop diagnostics without leaking secrets."""
+    import psutil
+
+    drive = "C:\\" if Path("C:\\").exists() else Path.home().anchor or "/"
+    disk = shutil.disk_usage(drive)
+    hw = hardware_telemetry()
+    mem = psutil.virtual_memory()
+    bat = None
+    try:
+        raw_bat = psutil.sensors_battery()
+        if raw_bat is not None:
+            bat = {
+                "percent": round(raw_bat.percent, 1),
+                "plugged_in": bool(raw_bat.power_plugged),
+                "secs_left": (
+                    raw_bat.secsleft if raw_bat.secsleft not in (-1, -2) else None
+                ),
+            }
+    except (NotImplementedError, OSError, AttributeError):
+        bat = None
+
+    heavy: dict[str, float] = {}
+    for p in psutil.process_iter(["name", "memory_info"]):
+        try:
+            n = (p.info["name"] or "?").removesuffix(".exe")
+            heavy[n] = heavy.get(n, 0.0) + p.info["memory_info"].rss / 2**20
+        except (psutil.Error, AttributeError):
+            pass
+    top5 = sorted(heavy.items(), key=lambda kv: -kv[1])[:5]
+
+    startup = _startup_entries()
+    cutoff = time.time() - 86400
+    temp_bytes = temp_count = 0
+    for d in _temp_dirs():
+        s, c = _dir_size(d, cutoff)
+        temp_bytes += s
+        temp_count += c
+
+    return {
+        "os": {
+            "system": platform.system(),
+            "release": platform.release(),
+            "version": platform.version(),
+            "machine": platform.machine(),
+        },
+        "cpu": {
+            "cores_physical": hw.get("cpu_cores"),
+            "cores_logical": hw.get("cpu_threads"),
+            "usage_pct": hw.get("cpu_percent"),
+        },
+        "ram": {
+            "total_gb": round(mem.total / 2**30, 1),
+            "used_gb": round(mem.used / 2**30, 1),
+            "free_gb": round(mem.available / 2**30, 1),
+            "used_pct": mem.percent,
+        },
+        "gpu": hw.get("gpu"),
+        "disk_c": {
+            "total_gb": round(disk.total / 2**30, 1),
+            "free_gb": round(disk.free / 2**30, 1),
+            "used_pct": round(disk.used / disk.total * 100, 1) if disk.total else 0.0,
+        },
+        "battery": bat,
+        "top_memory_processes": [{"app": n, "ram_mb": round(m)} for n, m in top5],
+        "startup_apps": {
+            "total": len(startup),
+            "enabled": sum(1 for e in startup if e["enabled"]),
+            "disabled": sum(1 for e in startup if not e["enabled"]),
+        },
+        "temp_bloat": {
+            "old_files_count": temp_count,
+            "old_files_mb": round(temp_bytes / 2**20, 1),
+        },
+        "recent_system_errors": _recent_windows_errors(5),
+        "aries_health": {
+            "ports": {
+                "aries_api_8000": _port_up(8000),
+                "omniroute_20128": _port_up(20128),
+                "ollama_11434": _port_up(11434),
+            },
+            "cloud_keys_configured": _cloud_key_status(),
+        },
+    }
 
 
 def read_screen_local(cfg: AriesConfig, question: str = "What is on my screen?") -> str:
