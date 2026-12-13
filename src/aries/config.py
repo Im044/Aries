@@ -66,21 +66,25 @@ class AriesConfig:
     home_city: str
     ntfy_base_url: str
     ntfy_topic: str
+    routing_mode: str = "auto"
 
 
 def load_config(project_root: Path | None = None) -> AriesConfig:
-    """Build immutable runtime configuration after loading env files."""
+    """Build immutable runtime configuration after loading env files and saved settings."""
+    from aries.settings import load_settings
+
     load_env(project_root)
+    saved = load_settings()
     return AriesConfig(
         omniroute_url=os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128").rstrip("/"),
-        omniroute_model=os.environ.get("OMNIROUTE_MODEL", "ultron-free").strip(),
+        omniroute_model=os.environ.get("OMNIROUTE_MODEL", saved.omniroute_model).strip(),
         gemini_api_key=(
             os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
         ).strip(),
-        gemini_model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip(),
+        gemini_model=os.environ.get("GEMINI_MODEL", saved.gemini_model).strip(),
         ollama_host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/"),
-        local_model=os.environ.get("ARIES_LOCAL_MODEL", "qwen3.5:2b").strip(),
-        vision_model=os.environ.get("ARIES_VISION_MODEL", "qwen3.5:2b").strip(),
+        local_model=os.environ.get("ARIES_LOCAL_MODEL", saved.local_model).strip(),
+        vision_model=os.environ.get("ARIES_VISION_MODEL", saved.vision_model).strip(),
         num_gpu=int(os.environ.get("ARIES_NUM_GPU", "999")),
         num_ctx=int(os.environ.get("ARIES_NUM_CTX", "8192")),
         stt_model=os.environ.get("ARIES_STT_MODEL", "base.en").strip(),
@@ -88,9 +92,10 @@ def load_config(project_root: Path | None = None) -> AriesConfig:
         port=int(os.environ.get("ARIES_PORT", "8000")),
         hud_port=int(os.environ.get("ARIES_HUD_PORT", "5173")),
         creator=os.environ.get("ARIES_CREATOR", "Muhammed Muffasil").strip(),
-        home_city=os.environ.get("ARIES_HOME_CITY", "Hyderabad").strip(),
+        home_city=saved.home_city or os.environ.get("ARIES_HOME_CITY", "Hyderabad").strip(),
         ntfy_base_url=os.environ.get("NTFY_BASE_URL", "https://ntfy.sh").rstrip("/"),
-        ntfy_topic=os.environ.get("NTFY_TOPIC", "").strip(),
+        ntfy_topic=saved.ntfy_topic or os.environ.get("NTFY_TOPIC", "").strip(),
+        routing_mode=saved.routing_mode,
     )
 
 

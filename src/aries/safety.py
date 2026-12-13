@@ -70,10 +70,13 @@ def verify_local_request(request: Request, *, json_body: bool = False) -> None:
 
     origin = request.headers.get("origin")
     if origin is not None:
+        allowed_ports = {8000, 8001, *range(5173, 5183)}
+        if request.url.port is not None:
+            allowed_ports.add(request.url.port)
         allowed = {
             f"http://{h}:{p}"
             for h in ("127.0.0.1", "localhost")
-            for p in (8000, 8001, *range(5173, 5183))
+            for p in allowed_ports
         }
         if origin.rstrip("/") not in allowed:
             raise HTTPException(status_code=403, detail="Origin not allowed")

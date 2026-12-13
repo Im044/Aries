@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+import psutil
 
 from aries.config import AriesConfig, hardware_telemetry
 from aries.router import analyze_screen_local
@@ -85,6 +86,64 @@ TOOLS: list[dict[str, Any]] = [
                     "message": {"type": "string"},
                 },
                 "required": ["title", "message"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remember_fact",
+            "description": "Save a persistent fact or user preference to Aries local memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "value": {"type": "string"},
+                    "category": {"type": "string"},
+                },
+                "required": ["key", "value"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall_memory",
+            "description": "Search or list persistent facts saved in Aries local memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "network_ports_check",
+            "description": "List active listening TCP/UDP network ports and owning PIDs on this machine.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "top_processes",
+            "description": "List top local processes by memory/CPU usage for infrastructure or SOC triage.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "soc_threat_triage",
+            "description": "Parse suspicious IPs, hashes, Windows Event/Sysmon IDs, or KQL snippets and generate a structured SOC incident triage summary.",
+            "parameters": {
+                "type": "object",
+                "properties": {"indicators": {"type": "string"}},
+                "required": ["indicators"],
             },
         },
     },
@@ -213,6 +272,54 @@ def send_ntfy(cfg: AriesConfig, title: str, message: str) -> str:
     )
     r.raise_for_status()
     return f"Sent ntfy alert (HTTP {r.status_code})."
+
+
+def network_ports_check(limit: int = 20) -> list[dict[str, object]]:
+    """Inspect active listening inet sockets for local infrastructure/SOC triage."""
+    rows: list[dict[str, object]] = []
+    seen: set[tuple[str, int, int | None]] = set()
+    for conn in psutil.net_connections(kind="inet"):
+        if conn.status != psutil.CONN_LISTEN or not conn.laddr:
+            continue
+        ip = conn.laddr.ip
+        port = conn.laddr.port
+        key = (ip, port, conn.pid)
+        if key in seen:
+            continue
+        seen.add(key)
+        proc_name = ""
+        if conn.pid:
+            try:
+                proc_name = psutil.Process(conn.pid).name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                proc_name = "restricted"
+        rows.append({"ip": ip, "port": port, "pid": conn.pid, "process": proc_name})
+        if len(rows) >= limit:
+            break
+    return sorted(rows, key=lambda r: int(r["port"] or 0))
+
+
+def top_processes(limit: int = 8) -> list[dict[str, object]]:
+    """Return top processes sorted by RSS memory (MB)."""
+    procs: list[dict[str, object]] = []
+    bounded = max(1, min(limit, 20))
+    for p in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
+        try:
+            info = p.info
+            mem = info.get("memory_info")
+            rss_mb = round(mem.rss / (1024 * 1024), 1) if mem else 0.0
+            procs.append(
+                {
+                    "pid": info.get("pid"),
+                    "name": info.get("name") or "unknown",
+                    "ram_mb": rss_mb,
+                    "cpu_percent": info.get("cpu_percent") or 0.0,
+                }
+            )
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    procs.sort(key=lambda r: float(r["ram_mb"] or 0.0), reverse=True)
+    return procs[:bounded]
 
 
 _FILLER = re.compile(

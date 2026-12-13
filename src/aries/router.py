@@ -177,17 +177,21 @@ def chat(
     *,
     tools: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Route a completion request through OmniRoute -> Gemini -> local Ollama."""
-    try:
-        return _post_openai_compat(
-            f"{cfg.omniroute_url}/v1/chat/completions",
-            cfg.omniroute_model,
-            messages,
-            tools=tools,
-            extra={"reasoning_effort": "none"},
-        )
-    except Exception as exc:
-        logger.warning("OmniRoute failed (%s); checking direct Gemini fallback", exc)
+    """Route a completion request according to routing_mode (auto/omniroute/gemini/ollama)."""
+    if cfg.routing_mode == "ollama":
+        return _ollama_chat(cfg, messages)
+
+    if cfg.routing_mode != "gemini":
+        try:
+            return _post_openai_compat(
+                f"{cfg.omniroute_url}/v1/chat/completions",
+                cfg.omniroute_model,
+                messages,
+                tools=tools,
+                extra={"reasoning_effort": "none"},
+            )
+        except Exception as exc:
+            logger.warning("OmniRoute failed (%s); checking direct Gemini fallback", exc)
 
     if cfg.gemini_api_key:
         try:
@@ -211,23 +215,30 @@ def chat_stream(
     tools: list[dict[str, Any]] | None = None,
 ):
     """Stream text deltas, then return the assembled assistant message dict."""
+    if cfg.routing_mode == "ollama":
+        msg = _ollama_chat(cfg, messages)
+        if msg.get("content"):
+            yield msg["content"]
+        return msg
+
     sent = False
-    try:
-        for item in _stream_openai_compat(
-            f"{cfg.omniroute_url}/v1/chat/completions",
-            cfg.omniroute_model,
-            messages,
-            tools=tools,
-            extra={"reasoning_effort": "none"},
-        ):
-            if isinstance(item, dict) and "_final_message" in item:
-                return item["_final_message"]
-            sent = True
-            yield item
-    except Exception as exc:
-        if sent:
-            raise
-        logger.warning("OmniRoute stream failed (%s); trying fallbacks", exc)
+    if cfg.routing_mode != "gemini":
+        try:
+            for item in _stream_openai_compat(
+                f"{cfg.omniroute_url}/v1/chat/completions",
+                cfg.omniroute_model,
+                messages,
+                tools=tools,
+                extra={"reasoning_effort": "none"},
+            ):
+                if isinstance(item, dict) and "_final_message" in item:
+                    return item["_final_message"]
+                sent = True
+                yield item
+        except Exception as exc:
+            if sent:
+                raise
+            logger.warning("OmniRoute stream failed (%s); trying fallbacks", exc)
 
     if cfg.gemini_api_key:
         try:

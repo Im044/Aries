@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aries-ai"
-version = "0.1.0"
+version = "0.3.0"
 description = "Aries™ — Local-first voice AI assistant with OmniRoute cloud routing, Gemini API, and Ollama GPU fallback."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

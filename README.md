@@ -1,6 +1,6 @@
-# Aries™ — Local-First Autonomous Voice & Desktop AI Assistant
+# ARIES™ v0.3 — Autonomous AI Command Cockpit
 
-> **Built by Muhammed Muffasil (`@Im044`)** · Local-first voice orb, holographic HUD, OmniRoute cloud routing, direct Google Gemini API fallback, and GPU-accelerated Ollama fallback + local screen vision.
+> **Built by Muhammed Muffasil (`@Im044`)** · Local-first voice AI, audio-synced Synapse Mesh visualizer, 95% clear-glass tactical cockpit, OmniRoute cloud routing, direct Google Gemini API fallback, GPU-accelerated Ollama fallback, and 5 pre-built SOC & system skills.
 
 ---
 
@@ -20,7 +20,9 @@ You ──voice──▶ Aries Orb / HUD ──▶ Aries Server (127.0.0.1:8000)
 ## Features
 
 - **Hands-Free Voice & Floating Orb**: Offline `"Aries"` wake word + speech-to-text via `faster-whisper` (`tiny.en` + `base.en` CPU int8), Edge neural TTS, and offline Windows SAPI fallback.
-- **Holographic HUD**: React + TypeScript UI served directly at `http://127.0.0.1:8000` (or Vite dev server at `http://127.0.0.1:5173`) with live CPU/RAM/NVIDIA VRAM telemetry.
+- **95% Clear-Glass Command Cockpit & Audio-Synced Synapse Mesh**: React + TypeScript UI served at `http://127.0.0.1:8000` (or `8010` / Vite `5173`) with `Space Grotesk` + `JetBrains Mono` typography, `GRAVITY` / `SAND` / `ORBIT` physics modes, live mic spectrum + TTS word-boundary pulsing, `Ctrl+K` fuzzy command palette, and live CPU/RAM/NVIDIA VRAM telemetry.
+- **5 Pre-Built Modular AI Skills (`src/aries/skills/`)**: SOC & Threat Triage (IP/hash/EventID/MITRE/KQL), Network & Port Guardian, Active Screen & Context Vision, System Health & Process Optimizer, and Automated `ntfy` Alerting—rendered as interactive filterable/exportable UI cards.
+- **Persistent Memory & Multi-Session Store**: Local redacted memory vault (`~/.aries/memory.json`), multi-session chat history (`~/.aries/sessions/`), and runtime `Config` panel (`/v1/aries/settings`).
 - **3-Tier Resilient Routing**: OmniRoute (`ultron-free` combo) → Direct Google Gemini API (`gemini-2.5-flash`) → Local Ollama (`qwen3.5:2b` with `num_gpu=999`, `num_ctx=8192`).
 - **Local Screen Vision**: `"What's on my screen?"` uses `Ollama` (`qwen3.5:2b`) locally—screenshots never leave your laptop.
 - **Security & Guardrails**: Automatic API key / OTP / card redaction before cloud calls, localhost-only `Origin` + `Host` CSRF/DNS-rebinding checks, action audit log (`~/.aries/actions.jsonl`), and confirmation gates on external alerts / PC lock.
